@@ -1,0 +1,1302 @@
+=== DIRECTORY TREE ===
+.
+./.env
+./app
+./app/__init__.py
+./app/config
+./app/config/__init__.py
+./app/config/settings.py
+./app/database
+./app/database/__init__.py
+./app/database/connection.py
+./app/database/incident_repository.py
+./app/database/init_db.py
+./app/database/models.py
+./app/database/view_incidents.py
+./app/main.py
+./app/mikrotik
+./app/mikrotik/__init__.py
+./app/mikrotik/simulator.py
+./app/monitoring
+./app/monitoring/__init__.py
+./app/monitoring/downtime_detector.py
+./app/monitoring/winbox_screenshot.py
+./app/reports
+./app/reports/__init__.py
+./app/reports/incident_report.py
+./app/reports/test_report.py
+./app/telegram
+./app/telegram/__init__.py
+./app/telegram/get_chat_id.py
+./app/telegram/notifier.py
+./app/telegram/test_report_delivery.py
+./app/telegram/test_telegram.py
+./logs
+./logs/project_snapshot.txt
+./monitoring.db
+./reports
+./reports/incident_2_20261128_155557.pdf
+./reports/incident_2_20261128_155557.png
+./reports/incident_2_20261128_160020.pdf
+./reports/incident_2_20261128_160020.png
+./reports/incident_2_20261128_164654.pdf
+./reports/incident_2_20261128_164654.png
+./requirements.txt
+./tests
+
+=== FILES ===
+
+--------------------------------------------------
+FILE: ./.env
+--------------------------------------------------
+# Application Settings
+APP_NAME=MikroTik Monitoring System
+APP_ENV=development
+DEBUG=true
+
+# Monitoring Settings
+MONITORING_INTERVAL=5
+DOWNTIME_THRESHOLD=3
+
+# Actual MikroTik Configuration
+ROUTER_NAME=MikroTik hAP lite
+ROUTER_IP=192.168.100.1
+
+# Telegram Configuration
+TELEGRAM_BOT_TOKEN=<REDACTED>
+TELEGRAM_CHAT_ID=<REDACTED>
+--------------------------------------------------
+FILE: ./app/__init__.py
+--------------------------------------------------
+
+--------------------------------------------------
+FILE: ./app/config/__init__.py
+--------------------------------------------------
+
+--------------------------------------------------
+FILE: ./app/config/settings.py
+--------------------------------------------------
+import os
+from dotenv import load_dotenv
+
+# Load environment variables
+load_dotenv()
+
+# Application settings
+APP_NAME = os.getenv(
+    "APP_NAME",
+    "MikroTik Monitoring System"
+)
+
+APP_ENV = os.getenv(
+    "APP_ENV",
+    "development"
+)
+
+DEBUG = os.getenv(
+    "DEBUG",
+    "true"
+).lower() == "true"
+
+
+# Monitoring settings
+MONITORING_INTERVAL = int(
+    os.getenv("MONITORING_INTERVAL", "5")
+)
+
+DOWNTIME_THRESHOLD = int(
+    os.getenv("DOWNTIME_THRESHOLD", "3")
+)
+
+
+# Router settings
+ROUTER_NAME = os.getenv(
+    "ROUTER_NAME",
+    "Sample MikroTik Router"
+)
+
+ROUTER_IP = os.getenv(
+    "ROUTER_IP",
+    "192.168.88.1"
+)
+
+# Telegram settings
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
+--------------------------------------------------
+FILE: ./app/database/__init__.py
+--------------------------------------------------
+
+--------------------------------------------------
+FILE: ./app/database/connection.py
+--------------------------------------------------
+
+from pathlib import Path
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import DeclarativeBase, sessionmaker
+
+
+# Project root directory
+BASE_DIR = Path(__file__).resolve().parents[2]
+
+# SQLite database file
+DATABASE_PATH = BASE_DIR / "monitoring.db"
+
+DATABASE_URL = f"sqlite:///{DATABASE_PATH.as_posix()}"
+
+
+# Create database engine
+engine = create_engine(
+    DATABASE_URL,
+    connect_args={"check_same_thread": False},
+    echo=False,
+)
+
+
+# Create database sessions
+SessionLocal = sessionmaker(
+    bind=engine,
+    autoflush=False,
+    autocommit=False,
+)
+
+
+# Base class for database models
+class Base(DeclarativeBase):
+    pass
+
+
+def get_db():
+    db = SessionLocal()
+
+    try:
+        yield db
+    finally:
+        db.close()
+
+--------------------------------------------------
+FILE: ./app/database/incident_repository.py
+--------------------------------------------------
+
+from datetime import datetime, timezone
+
+from sqlalchemy.orm import Session
+
+from app.database.models import Incident
+
+
+class IncidentRepository:
+
+    def __init__(self, db: Session):
+        self.db = db
+
+    def create_incident(
+        self,
+        router_name: str,
+        router_ip: str,
+        outage_start: datetime,
+        detection_time: datetime,
+    ) -> Incident:
+
+        incident = Incident(
+            router_name=router_name,
+            router_ip=router_ip,
+            outage_start=outage_start,
+            detection_time=detection_time,
+            status="ONGOING",
+            description="Network connectivity lost.",
+        )
+
+        self.db.add(incident)
+        self.db.commit()
+        self.db.refresh(incident)
+
+        return incident
+
+    def resolve_incident(
+        self,
+        incident_id: int,
+        recovery_time: datetime,
+        downtime_seconds: int,
+    ) -> Incident | None:
+
+        incident = self.db.get(Incident, incident_id)
+
+        if incident is None:
+            return None
+
+        incident.recovery_time = recovery_time
+        incident.downtime_seconds = downtime_seconds
+        incident.status = "RESOLVED"
+        incident.description = "Network connectivity recovered."
+
+        self.db.commit()
+        self.db.refresh(incident)
+
+        return incident
+
+--------------------------------------------------
+FILE: ./app/database/init_db.py
+--------------------------------------------------
+
+from app.database.connection import Base, engine
+from app.database.models import Incident
+
+
+def initialize_database():
+
+    Base.metadata.create_all(bind=engine)
+
+    print("Database initialized successfully.")
+    print(f"Database location: {engine.url.database}")
+
+
+if __name__ == "__main__":
+    initialize_database()
+
+--------------------------------------------------
+FILE: ./app/database/models.py
+--------------------------------------------------
+
+from datetime import datetime, timezone
+
+from sqlalchemy import DateTime, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.database.connection import Base
+
+
+class Incident(Base):
+
+    __tablename__ = "incidents"
+
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True,
+        index=True,
+    )
+
+    router_name: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False,
+    )
+
+    router_ip: Mapped[str] = mapped_column(
+        String(45),
+        nullable=False,
+    )
+
+    outage_start: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+    detection_time: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+    recovery_time: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    downtime_seconds: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True,
+    )
+
+    status: Mapped[str] = mapped_column(
+        String(20),
+        default="ONGOING",
+        nullable=False,
+    )
+
+    description: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+--------------------------------------------------
+FILE: ./app/database/view_incidents.py
+--------------------------------------------------
+
+from sqlalchemy import select
+
+from app.database.connection import SessionLocal
+from app.database.models import Incident
+
+
+def view_incidents():
+
+    db = SessionLocal()
+
+    try:
+        statement = select(Incident).order_by(Incident.id)
+
+        incidents = db.scalars(statement).all()
+
+        print("\n" + "=" * 60)
+        print("MIKROTIK INCIDENT HISTORY")
+        print("=" * 60)
+
+        if not incidents:
+            print("No incidents found.")
+            return
+
+        for incident in incidents:
+
+            print(f"\nIncident ID: {incident.id}")
+            print(f"Router: {incident.router_name}")
+            print(f"Router IP: {incident.router_ip}")
+            print(f"Outage Started: {incident.outage_start}")
+            print(f"Detected At: {incident.detection_time}")
+            print(f"Recovered At: {incident.recovery_time}")
+            print(f"Downtime: {incident.downtime_seconds} seconds")
+            print(f"Status: {incident.status}")
+            print(f"Description: {incident.description}")
+
+            print("-" * 60)
+
+        print(f"\nTotal incidents: {len(incidents)}")
+
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    view_incidents()
+
+--------------------------------------------------
+FILE: ./app/main.py
+--------------------------------------------------
+
+import time
+from datetime import datetime
+
+from icmplib import ping
+
+from app.config import settings
+from app.database.connection import SessionLocal
+from app.database.incident_repository import IncidentRepository
+from app.monitoring.downtime_detector import DowntimeDetector
+from app.telegram.notifier import TelegramNotifier
+
+
+# The parent MikroTik gateway.
+# This is the endpoint we want to monitor when testing the upstream cable.
+MONITOR_TARGET_IP = "10.22.0.254"
+
+
+def main():
+    print("=" * 60)
+    print(settings.APP_NAME)
+    print("=" * 60)
+
+    print(f"Router: {settings.ROUTER_NAME}")
+    print(f"Router management IP: {settings.ROUTER_IP}")
+    print(f"Monitored upstream gateway: {MONITOR_TARGET_IP}")
+    print(f"Monitoring interval: {settings.MONITORING_INTERVAL} seconds")
+    print(f"Downtime threshold: {settings.DOWNTIME_THRESHOLD} failures")
+
+    notifier = TelegramNotifier()
+    db = SessionLocal()
+
+    try:
+        repository = IncidentRepository(db)
+
+        detector = DowntimeDetector(
+            threshold=settings.DOWNTIME_THRESHOLD,
+            repository=repository,
+            router_name=f"{settings.ROUTER_NAME} - Upstream Connectivity",
+            router_ip=MONITOR_TARGET_IP,
+            notifier=notifier,
+        )
+
+        print("\nREAL ROUTER MONITORING STARTED")
+        print("Monitoring parent gateway connectivity.")
+        print("Press Ctrl+C to stop.\n")
+
+        while True:
+            check_started = time.monotonic()
+            timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+            try:
+                result = ping(
+                    MONITOR_TARGET_IP,
+                    count=1,
+                    timeout=2,
+                    privileged=False,
+                )
+
+                if result.is_alive:
+                    message = "gateway reachable"
+                    print(
+                        f"[ONLINE] {timestamp} | "
+                        f"Gateway: {MONITOR_TARGET_IP} | "
+                        f"RTT: {result.avg_rtt:.2f} ms"
+                    )
+                else:
+                    message = "gateway unreachable"
+                    print(
+                        f"[FAILED CHECK] {timestamp} | "
+                        f"Gateway: {MONITOR_TARGET_IP} did not respond"
+                    )
+
+            except Exception as error:
+                message = "gateway unreachable"
+                print(f"[PING ERROR] {timestamp} | {error}")
+
+            event = {
+                "timestamp": timestamp,
+                "router": settings.ROUTER_NAME,
+                "message": message,
+            }
+
+            detector.process_event(event)
+
+            elapsed = time.monotonic() - check_started
+            remaining = max(
+                0,
+                settings.MONITORING_INTERVAL - elapsed,
+            )
+
+            time.sleep(remaining)
+
+    except KeyboardInterrupt:
+        print("\nMonitoring stopped by user.")
+
+    finally:
+        db.close()
+        print("Database connection closed.")
+
+
+if __name__ == "__main__":
+    main()
+
+--------------------------------------------------
+FILE: ./app/mikrotik/__init__.py
+--------------------------------------------------
+
+--------------------------------------------------
+FILE: ./app/mikrotik/simulator.py
+--------------------------------------------------
+
+import time
+from datetime import datetime
+
+
+class MikroTikSimulator:
+
+    def __init__(self, router_name: str):
+        self.router_name = router_name
+
+    def generate_logs(self):
+
+        sample_events = [
+            "ether1 link up",
+            "ether1 link down",
+            "gateway unreachable",
+            "gateway unreachable",
+            "gateway unreachable",
+            "ether1 link up",
+            "gateway reachable",
+        ]
+
+        print(f"\nConnecting to simulated router: {self.router_name}")
+        print("=" * 60)
+
+        for event in sample_events:
+
+            timestamp = datetime.now().strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
+
+            log_entry = {
+                "timestamp": timestamp,
+                "router": self.router_name,
+                "message": event,
+            }
+
+            print(
+                f"[{log_entry['timestamp']}] "
+                f"{log_entry['router']} | "
+                f"{log_entry['message']}"
+            )
+
+            time.sleep(2)
+
+        print("=" * 60)
+        print("Simulation completed.")
+
+--------------------------------------------------
+FILE: ./app/monitoring/__init__.py
+--------------------------------------------------
+def __init__(
+    self,
+    threshold: int = 3,
+    repository: IncidentRepository | None = None,
+    router_name: str = "Sample MikroTik Router",
+    router_ip: str = "192.168.88.1",
+    notifier: TelegramNotifier | None = None,
+):
+
+    self.threshold = threshold
+    self.repository = repository
+
+    self.router_name = router_name
+    self.router_ip = router_ip
+    self.notifier = notifier
+
+    self.failure_count = 0
+    self.is_down = False
+
+    self.downtime_start = None
+    self.detection_time = None
+    self.incident_id = None
+--------------------------------------------------
+FILE: ./app/monitoring/downtime_detector.py
+--------------------------------------------------
+
+from datetime import datetime
+
+from app.database.incident_repository import IncidentRepository
+from app.telegram.notifier import TelegramNotifier
+
+
+class DowntimeDetector:
+
+    def __init__(
+        self,
+        threshold: int = 3,
+        repository: IncidentRepository | None = None,
+        router_name: str = "Sample MikroTik Router",
+        router_ip: str = "192.168.88.1",
+        notifier: TelegramNotifier | None = None,
+    ):
+
+        self.threshold = threshold
+        self.repository = repository
+
+        self.router_name = router_name
+        self.router_ip = router_ip
+        self.notifier = notifier
+
+        self.failure_count = 0
+        self.is_down = False
+
+        self.downtime_start = None
+        self.detection_time = None
+        self.incident_id = None
+
+    def process_event(self, event: dict):
+
+        message = event["message"].lower()
+        timestamp = event["timestamp"]
+
+        # ==========================================
+        # CONNECTION FAILURE
+        # ==========================================
+
+        if message == "gateway unreachable":
+
+            self.failure_count += 1
+
+            if self.failure_count == 1:
+                self.downtime_start = timestamp
+
+            print(
+                f"[MONITOR] Failed checks: "
+                f"{self.failure_count}/{self.threshold}"
+            )
+
+            # Confirm downtime after threshold failures
+            if (
+                self.failure_count >= self.threshold
+                and not self.is_down
+            ):
+
+                self.is_down = True
+                self.detection_time = timestamp
+
+                print("\n" + "!" * 50)
+                print("DOWNTIME CONFIRMED")
+                print(f"Router: {self.router_name}")
+                print(f"Router IP: {self.router_ip}")
+                print(f"Outage Started: {self.downtime_start}")
+                print(f"Detected At: {self.detection_time}")
+
+                # Save incident to database
+                if self.repository:
+
+                    incident = self.repository.create_incident(
+                        router_name=self.router_name,
+                        router_ip=self.router_ip,
+                        outage_start=datetime.strptime(
+                            self.downtime_start,
+                            "%Y-%m-%d %H:%M:%S",
+                        ),
+                        detection_time=datetime.strptime(
+                            self.detection_time,
+                            "%Y-%m-%d %H:%M:%S",
+                        ),
+                    )
+
+                    self.incident_id = incident.id
+
+                    print(
+                        f"Incident saved to database. "
+                        f"ID: {incident.id}"
+                    )
+
+                print("!" * 50 + "\n")
+
+                # Send Telegram downtime notification
+                if self.notifier:
+
+                    notification = (
+                        "🚨 MIKROTIK DOWNTIME ALERT\n\n"
+                        f"Router: {self.router_name}\n"
+                        f"IP Address: {self.router_ip}\n"
+                        f"Outage Started: {self.downtime_start}\n"
+                        f"Detected At: {self.detection_time}\n"
+                        f"Failed Checks: {self.failure_count}\n"
+                        "Status: DOWN"
+                    )
+
+                    try:
+                        self.notifier.send_message_sync(
+                            notification
+                        )
+
+                    except Exception as error:
+                        print(
+                            f"[TELEGRAM ERROR] {error}"
+                        )
+
+        # ==========================================
+        # CONNECTION RECOVERY
+        # ==========================================
+
+        elif message == "gateway reachable":
+
+            self.failure_count = 0
+
+            if self.is_down:
+
+                recovery_time = timestamp
+
+                start = datetime.strptime(
+                    self.downtime_start,
+                    "%Y-%m-%d %H:%M:%S",
+                )
+
+                end = datetime.strptime(
+                    recovery_time,
+                    "%Y-%m-%d %H:%M:%S",
+                )
+
+                duration = end - start
+                downtime_seconds = int(
+                    duration.total_seconds()
+                )
+
+                print("\n" + "=" * 50)
+                print("CONNECTION RECOVERED")
+                print(f"Router: {self.router_name}")
+                print(f"Router IP: {self.router_ip}")
+                print(f"Outage Started: {self.downtime_start}")
+                print(f"Detected At: {self.detection_time}")
+                print(f"Recovered At: {recovery_time}")
+                print(f"Actual Downtime: {duration}")
+
+                # Update incident in database
+                if self.repository and self.incident_id:
+
+                    incident = self.repository.resolve_incident(
+                        incident_id=self.incident_id,
+                        recovery_time=end,
+                        downtime_seconds=downtime_seconds,
+                    )
+
+                    if incident:
+
+                        print(
+                            f"Incident #{incident.id} "
+                            f"updated: {incident.status}"
+                        )
+
+                print("=" * 50 + "\n")
+
+                # Send Telegram recovery notification
+                if self.notifier:
+
+                    notification = (
+                        "✅ MIKROTIK RECOVERY ALERT\n\n"
+                        f"Router: {self.router_name}\n"
+                        f"IP Address: {self.router_ip}\n"
+                        f"Outage Started: {self.downtime_start}\n"
+                        f"Detected At: {self.detection_time}\n"
+                        f"Recovered At: {recovery_time}\n"
+                        f"Total Downtime: {duration}\n"
+                        "Status: ONLINE"
+                    )
+
+                    try:
+                        self.notifier.send_message_sync(
+                            notification
+                        )
+
+                    except Exception as error:
+                        print(
+                            f"[TELEGRAM ERROR] {error}"
+                        )
+
+                # Reset monitoring state
+                self.is_down = False
+                self.downtime_start = None
+                self.detection_time = None
+                self.incident_id = None
+
+--------------------------------------------------
+FILE: ./app/monitoring/winbox_screenshot.py
+--------------------------------------------------
+from datetime import datetime
+from pathlib import Path
+import ctypes
+from PIL import ImageGrab
+
+SCREENSHOT_DIR = Path(__file__).resolve().parents[2] / "logs" / "screenshots"
+
+
+def focus_winbox_window(title_substring: str = "WinBox") -> bool:
+    user32 = ctypes.windll.user32
+    found_hwnd = None
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def enum_cb(hwnd, _):
+        nonlocal found_hwnd
+        if user32.IsWindowVisible(hwnd):
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length > 0:
+                buf = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                if title_substring.lower() in buf.value.lower():
+                    found_hwnd = hwnd
+                    return False
+        return True
+
+    user32.EnumWindows(enum_cb, 0)
+    if found_hwnd:
+        user32.ShowWindow(found_hwnd, 9)  # SW_RESTORE
+        user32.SetForegroundWindow(found_hwnd)
+        return True
+    return False
+
+
+def capture_winbox_screenshot(title_substring: str = "WinBox") -> Path:
+    SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
+    focus_winbox_window(title_substring)
+    filename = f"mikrotik_terminal_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
+    output_path = SCREENSHOT_DIR / filename
+    img = ImageGrab.grab()
+    img.save(output_path)
+    return output_path
+--------------------------------------------------
+FILE: ./app/reports/__init__.py
+--------------------------------------------------
+
+--------------------------------------------------
+FILE: ./app/reports/incident_report.py
+--------------------------------------------------
+
+from pathlib import Path
+from datetime import datetime
+
+import matplotlib
+matplotlib.use("Agg")
+
+import matplotlib.pyplot as plt
+
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.lib.units import mm
+from reportlab.platypus import (
+    SimpleDocTemplate,
+    Paragraph,
+    Spacer,
+    Table,
+    TableStyle,
+)
+
+
+BASE_DIR = Path(__file__).resolve().parents[2]
+REPORTS_DIR = BASE_DIR / "reports"
+
+REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+class IncidentReportGenerator:
+
+    def generate(self, incident):
+
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filename = f"incident_{incident.id}_{timestamp}"
+
+        png_path = REPORTS_DIR / f"{filename}.png"
+        pdf_path = REPORTS_DIR / f"{filename}.pdf"
+
+        self.generate_png(incident, png_path)
+        self.generate_pdf(incident, pdf_path)
+
+        return {
+            "png": png_path,
+            "pdf": pdf_path,
+        }
+
+    def generate_png(self, incident, output_path):
+
+        fig, ax = plt.subplots(figsize=(11, 6))
+
+        fig.patch.set_facecolor("#101827")
+        ax.set_facecolor("#101827")
+        ax.axis("off")
+
+        details = [
+            ("INCIDENT ID", str(incident.id)),
+            ("ROUTER", incident.router_name),
+            ("ROUTER IP", incident.router_ip),
+            ("STATUS", incident.status),
+            ("OUTAGE START", str(incident.outage_start)),
+            ("DETECTED AT", str(incident.detection_time)),
+            ("RECOVERED AT", str(incident.recovery_time)),
+            (
+                "DOWNTIME",
+                f"{incident.downtime_seconds or 0} seconds",
+            ),
+        ]
+
+        fig.text(
+            0.08, 0.88,
+            "MIKROTIK NETWORK MONITOR",
+            fontsize=21,
+            color="white",
+            weight="bold",
+        )
+
+        fig.text(
+            0.08, 0.79,
+            "NETWORK INCIDENT EVIDENCE REPORT",
+            fontsize=13,
+            color="#60a5fa",
+        )
+
+        y_position = 0.65
+
+        for label, value in details:
+
+            fig.text(
+                0.10, y_position,
+                label,
+                fontsize=10,
+                color="#93a4b8",
+            )
+
+            fig.text(
+                0.42, y_position,
+                value,
+                fontsize=11,
+                color="white",
+            )
+
+            y_position -= 0.075
+
+        fig.text(
+            0.08, 0.06,
+            f"Generated: {datetime.now():%Y-%m-%d %H:%M:%S}",
+            fontsize=9,
+            color="#93a4b8",
+        )
+
+        plt.savefig(
+            output_path,
+            dpi=180,
+            bbox_inches="tight",
+            facecolor=fig.get_facecolor(),
+        )
+
+        plt.close(fig)
+
+    def generate_pdf(self, incident, output_path):
+
+        document = SimpleDocTemplate(
+            str(output_path),
+            pagesize=A4,
+            rightMargin=20 * mm,
+            leftMargin=20 * mm,
+            topMargin=20 * mm,
+            bottomMargin=20 * mm,
+        )
+
+        styles = getSampleStyleSheet()
+
+        story = []
+
+        story.append(
+            Paragraph(
+                "MikroTik Network Incident Report",
+                styles["Title"],
+            )
+        )
+
+        story.append(Spacer(1, 10 * mm))
+
+        data = [
+            ["Field", "Incident Details"],
+            ["Incident ID", str(incident.id)],
+            ["Router", incident.router_name],
+            ["Router IP", incident.router_ip],
+            ["Status", incident.status],
+            ["Outage Start", str(incident.outage_start)],
+            ["Detection Time", str(incident.detection_time)],
+            ["Recovery Time", str(incident.recovery_time)],
+            [
+                "Downtime",
+                f"{incident.downtime_seconds or 0} seconds",
+            ],
+            ["Description", incident.description or "N/A"],
+        ]
+
+        table = Table(data, colWidths=[45 * mm, 115 * mm])
+
+        table.setStyle(
+            TableStyle([
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e293b")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
+                ("BACKGROUND", (0, 1), (0, -1), colors.HexColor("#e2e8f0")),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("PADDING", (0, 0), (-1, -1), 8),
+            ])
+        )
+
+        story.append(table)
+        story.append(Spacer(1, 15 * mm))
+
+        story.append(
+            Paragraph(
+                f"Report generated on "
+                f"{datetime.now():%Y-%m-%d %H:%M:%S}",
+                styles["Normal"],
+            )
+        )
+
+        document.build(story)
+
+--------------------------------------------------
+FILE: ./app/reports/test_report.py
+--------------------------------------------------
+
+from app.database.connection import SessionLocal
+from app.database.models import Incident
+from app.reports.incident_report import IncidentReportGenerator
+
+
+def main():
+
+    db = SessionLocal()
+
+    try:
+        incident = (
+            db.query(Incident)
+            .filter(Incident.status == "RESOLVED")
+            .order_by(Incident.id.desc())
+            .first()
+        )
+
+        if incident is None:
+            print("No resolved incidents found in database.")
+            return
+
+        print("Testing incident report generation...")
+        print(f"Incident ID: {incident.id}")
+        print(f"Router: {incident.router_name}")
+
+        generator = IncidentReportGenerator()
+
+        files = generator.generate(incident)
+
+        print("\nREPORTS GENERATED SUCCESSFULLY!")
+        print(f"PNG: {files['png']}")
+        print(f"PDF: {files['pdf']}")
+
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    main()
+
+--------------------------------------------------
+FILE: ./app/telegram/__init__.py
+--------------------------------------------------
+
+--------------------------------------------------
+FILE: ./app/telegram/get_chat_id.py
+--------------------------------------------------
+
+import asyncio
+import os
+
+from dotenv import load_dotenv
+from telegram import Bot
+
+
+load_dotenv()
+
+TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+
+
+async def main():
+
+    if not TOKEN or TOKEN == "YOUR_NEW_PRIVATE_TOKEN":
+        print("ERROR: Check TELEGRAM_BOT_TOKEN in .env")
+        return
+
+    async with Bot(token=TOKEN) as bot:
+
+        me = await bot.get_me()
+
+        print(f"Connected bot: @{me.username}")
+
+        webhook = await bot.get_webhook_info()
+
+        print(f"Webhook configured: {bool(webhook.url)}")
+
+        if webhook.url:
+            print("A webhook is configured. We need to investigate it.")
+            return
+
+        print("\nChecking incoming Telegram messages...")
+
+        updates = await bot.get_updates(
+            timeout=10,
+            limit=10,
+        )
+
+        if not updates:
+            print("No pending messages received.")
+            print("Send a new message to your bot and retry.")
+            return
+
+        for update in updates:
+
+            if update.message:
+
+                chat = update.message.chat
+
+                print("\nMESSAGE RECEIVED!")
+                print(f"Chat ID: {chat.id}")
+                print(f"Message: {update.message.text}")
+
+                return
+
+        print("Updates received, but no ordinary message was found.")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+
+--------------------------------------------------
+FILE: ./app/telegram/notifier.py
+--------------------------------------------------
+import asyncio
+import json
+from datetime import datetime
+from pathlib import Path
+from telegram import Bot
+from app.config import settings
+
+QUEUE_FILE = Path(__file__).resolve().parents[2] / "logs" / "pending_telegram.json"
+
+
+class TelegramNotifier:
+    def __init__(self):
+        self.token = settings.TELEGRAM_BOT_TOKEN
+        self.chat_id = settings.TELEGRAM_CHAT_ID
+        if not self.token:
+            raise ValueError("Telegram bot token is missing from .env")
+        if not self.chat_id:
+            raise ValueError("Telegram chat ID is missing from .env")
+        QUEUE_FILE.parent.mkdir(parents=True, exist_ok=True)
+
+    async def _send_async(self, message: str):
+        async with Bot(token=self.token) as bot:
+            await bot.send_message(chat_id=self.chat_id, text=message)
+
+    def _load_queue(self) -> list[dict]:
+        if not QUEUE_FILE.exists():
+            return []
+        try:
+            return json.loads(QUEUE_FILE.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            return []
+
+    def _save_queue(self, items: list[dict]):
+        QUEUE_FILE.write_text(json.dumps(items, indent=2), encoding="utf-8")
+
+    def enqueue_message(self, message: str):
+        items = self._load_queue()
+        items.append({
+            "text": message,
+            "queued_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        })
+        self._save_queue(items)
+
+    def flush_pending(self) -> int:
+        items = self._load_queue()
+        if not items:
+            return 0
+        remaining = []
+        sent_count = 0
+        for idx, item in enumerate(items):
+            try:
+                asyncio.run(self._send_async(item["text"]))
+                sent_count += 1
+            except Exception:
+                remaining = items[idx:]
+                break
+        self._save_queue(remaining)
+        return sent_count
+
+    def send_message_sync(self, message: str, queue_on_fail: bool = True) -> bool:
+        try:
+            self.flush_pending()
+            asyncio.run(self._send_async(message))
+            return True
+        except Exception as error:
+            print(f"[TELEGRAM ERROR] {error}")
+            if queue_on_fail:
+                self.enqueue_message(message)
+                print("[TELEGRAM QUEUE] Saved alert for retry when internet returns.")
+            return False
+--------------------------------------------------
+FILE: ./app/telegram/test_report_delivery.py
+--------------------------------------------------
+
+from app.telegram.notifier import TelegramNotifier
+from app.database.connection import SessionLocal
+from app.database.models import Incident
+from app.reports.incident_report import IncidentReportGenerator
+
+
+def main():
+
+    db = SessionLocal()
+
+    try:
+        incident = (
+            db.query(Incident)
+            .filter(Incident.status == "RESOLVED")
+            .order_by(Incident.id.desc())
+            .first()
+        )
+
+        if incident is None:
+            print("No resolved incident found.")
+            return
+
+        notifier = TelegramNotifier()
+        generator = IncidentReportGenerator()
+
+        files = generator.generate(incident)
+
+        notifier.send_message_sync(
+            f"MIKROTIK INCIDENT REPORT\n\n"
+            f"Incident ID: {incident.id}\n"
+            f"Router: {incident.router_name}\n"
+            f"Status: {incident.status}\n"
+            f"Downtime: {incident.downtime_seconds} seconds\n\n"
+            f"Sending PNG evidence and PDF report..."
+        )
+
+        notifier.send_photo_sync(
+            files["png"],
+            caption=f"Incident #{incident.id} - PNG Evidence",
+        )
+
+        notifier.send_document_sync(
+            files["pdf"],
+            caption=f"Incident #{incident.id} - PDF Report",
+        )
+
+        print("PNG and PDF successfully sent to Telegram.")
+
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    main()
+
+--------------------------------------------------
+FILE: ./app/telegram/test_telegram.py
+--------------------------------------------------
+
+import asyncio
+
+from app.telegram.notifier import TelegramNotifier
+
+
+async def main():
+
+    notifier = TelegramNotifier()
+
+    message = (
+        "MIKROTIK MONITORING SYSTEM\n\n"
+        "Telegram integration successful!\n\n"
+        "Status: ONLINE\n"
+        "Monitoring: Ready for testing"
+    )
+
+    await notifier.send_message(message)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+
+--------------------------------------------------
+FILE: ./requirements.txt
+--------------------------------------------------
+anyio==4.16.0
+certifi==2026.11.20
+charset-normalizer==3.5.3
+contourpy==1.4.0
+cycler==0.12.1
+fonttools==4.69.1
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.28.1
+icmplib==3.0.4
+idna==3.20
+kiwisolver==1.5.1
+matplotlib==3.11.2
+numpy==2.5.5
+packaging==26.4
+pillow==13.0.0
+pyparsing==3.3.3
+python-dateutil==4.0.0
+python-dotenv==1.2.4
+python-telegram-bot==22.8
+reportlab==5.1.2
+SQLAlchemy==2.1.9
+typing_extensions==4.16.0
+tzdata==2026.6
